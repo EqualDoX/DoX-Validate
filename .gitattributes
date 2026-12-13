@@ -3,3 +3,5 @@
 *.pdf binary
 # Shell scripts run with bash on Windows, too.
 *.sh text eol=lf
+# The catalogue is hashed byte for byte into every report (catalog_sha256): its files keep LF line ends everywhere.
+catalog/** text eol=lf
