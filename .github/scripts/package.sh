@@ -61,6 +61,15 @@ find "$doc" -type f | sort
 
 "$bin" --version
 "dist/$name/bin/eqx-validate$exe" --version
+# a real validation with the packaged binary (exit 0: passed, 1: findings; anything else is a failure)
+set +e
+"$bin" --format json tests/corpus/fixtures/annot-trapnet.pdf > smoke.json
+code=$?
+set -e
+if [ "$code" -gt 1 ]; then echo "validating a fixture: exit $code" >&2; exit 1; fi
+python3 -c "import json,sys; r=json.load(open('smoke.json')); assert r['processed'], r; print('validated:', r['summary']['result'], r['summary']['rules_evaluated'], 'rules')" ||
+  python -c "import json,sys; r=json.load(open('smoke.json')); assert r['processed'], r; print('validated:', r['summary']['result'], r['summary']['rules_evaluated'], 'rules')"
+rm -f smoke.json
 
 cd dist
 case "$id" in

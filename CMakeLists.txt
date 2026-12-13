@@ -155,6 +155,9 @@ if(DOX_STATIC_DEPS)
                  "-DCMAKE_C_FLAGS=${DOX_JPEG_C_FLAGS}"
                  -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF
                  -DWITH_JPEG8=ON -DREQUIRE_SIMD=ON
+      # Only the library: its helper programs (simd/simdcoverage) would link it without dox_heap on macOS.
+      BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target jpeg-static
+      INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR>
       BUILD_BYPRODUCTS ${DOX_JPEG_LIB})
     add_library(dox_jpeg STATIC IMPORTED)
     file(MAKE_DIRECTORY ${DOX_JPEG_PREFIX}/include)
@@ -261,7 +264,8 @@ list(REMOVE_ITEM EQX_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp ${CMAKE_CU
 add_library(eqx_core STATIC ${EQX_SOURCES} ${EQX_GEN} ${EQX_GEN_INDEX})
 target_include_directories(eqx_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/gen)
 target_compile_definitions(eqx_core PUBLIC DOX_VALIDATE_VERSION="${PROJECT_VERSION}")
-target_link_libraries(eqx_core PUBLIC ${DOX_QPDF_TARGET} ${DOX_PUGIXML_TARGET} ${DOX_ZLIB_TARGET})
+# Threads: std::call_once (engine/validate.cpp) needs libpthread where glibc has it apart (before 2.34); empty otherwise.
+target_link_libraries(eqx_core PUBLIC ${DOX_QPDF_TARGET} ${DOX_PUGIXML_TARGET} ${DOX_ZLIB_TARGET} Threads::Threads)
 target_link_libraries(dox_heap PRIVATE ${DOX_PUGIXML_TARGET})   # pugixml's allocation functions (macOS)
 target_compile_options(eqx_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
 # The rule tables are compiled by consteval functions (containment, catalogue index). GCC evaluates up to 2^33 operations by
@@ -311,12 +315,13 @@ if(DOX_STATIC_DEPS AND NOT APPLE AND NOT WIN32)
 endif()
 
 add_executable(dox-validate ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp)
-target_link_libraries(dox-validate PRIVATE eqx_core dox_heap Threads::Threads)
+target_link_libraries(dox-validate PRIVATE eqx_core dox_heap)
 target_link_options(dox-validate PRIVATE ${DOX_LINK_OPTIONS})
 if(WIN32)
   # The validation stack (kStackBytes in src/main.cpp) is the main thread's: 256 MiB reserved and committed, so that it
   # counts against --max-memory-mb from the start as it does on Linux and never fails to grow.
-  target_link_options(dox-validate PRIVATE "LINKER:SHELL:--stack 268435456,268435456")
+  # -Xlinker passes the argument as it is (LINKER: would become -Wl, which splits at the comma).
+  target_link_options(dox-validate PRIVATE "SHELL:-Xlinker --stack=268435456,268435456")
 endif()
 install(TARGETS dox-validate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # License and third-party notices travel with every installed binary (MPL-2.0, BSD-3-Clause, Apache-2.0 notices).
@@ -380,7 +385,7 @@ if(DOX_BUILD_TESTS AND EQX_UNIT_TESTS)
   target_link_libraries(eqx-unit-tests PRIVATE eqx_core)
   target_link_options(eqx-unit-tests PRIVATE ${DOX_LINK_OPTIONS})
   if(WIN32)   # the tests run on the main thread: the 8 MiB a Linux main thread has would do, 1 MiB does not
-    target_link_options(eqx-unit-tests PRIVATE "LINKER:SHELL:--stack 268435456")
+    target_link_options(eqx-unit-tests PRIVATE "SHELL:-Xlinker --stack=268435456")
   endif()
   if(EQX_FIXTURES_DIR)
     target_compile_definitions(eqx-unit-tests PRIVATE EQX_FIXTURES_DIR="${EQX_FIXTURES_DIR}")

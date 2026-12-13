@@ -7,7 +7,7 @@ log="$(mktemp)"
 "$@" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 if [ "$status" -ne 0 ]; then
-  summary="$({ grep -E 'error|Error|ERROR|FAILED|undefined reference|Undefined symbols|fatal|Assertion|assert |failed|Traceback' "$log" | grep -v '^-- ' | head -80
+  summary="$({ grep -E 'error:|Error:|ERROR|FAILED|FAIL |undefined reference|Undefined symbols|multiple definition|cannot find|No such file|ld:|ld\.exe|fatal|Assertion|assert |failed|Traceback|exception' "$log" | grep -v '^-- ' | head -80
               echo '--- end of output'
               tail -40 "$log"; } | tr -d '\r' | cut -c1-400)"
   # %, CR and LF are escaped in workflow commands
