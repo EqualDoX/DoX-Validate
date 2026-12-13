@@ -95,7 +95,7 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-python
-            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-binutils mingw-w64-ucrt-x86_64-gdb
       - name: Toolchain (macOS)
         if: startsWith(matrix.id, 'macos')
         run: |
@@ -113,6 +113,10 @@ jobs:
         run: bash .github/scripts/annotate.sh "build ${{ matrix.id }}" cmake --build build
       - name: Unit tests
         run: bash .github/scripts/annotate.sh "unit tests ${{ matrix.id }}" build/eqx-unit-tests
+      - name: Diagnosis (temporary)
+        if: startsWith(matrix.id, 'windows')
+        continue-on-error: true
+        run: bash .github/scripts/debug-windows.sh
       - name: Self-check
         run: bash .github/scripts/annotate.sh "self-check ${{ matrix.id }}" build/dox-validate --self-check
 
@@ -137,7 +141,7 @@ jobs:
           - id: windows-x86_64
             runner: windows-2022
           - id: macos-arm64
-            runner: macos-14
+            runner: macos-26
           - id: macos-x86_64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
