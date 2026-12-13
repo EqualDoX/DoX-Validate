@@ -126,6 +126,7 @@ jobs:
 
   test:
     needs: [corpus, build]
+    if: ${{ !cancelled() && needs.corpus.result == 'success' }}   # every platform whose build succeeded
     strategy:
       fail-fast: false
       matrix:

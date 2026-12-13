@@ -105,7 +105,20 @@ void compare_sources(const std::string& tag, std::size_t size, unsigned seed) {
                 }
                 static const std::size_t lengths[] = {0, 1, 2, 7, 128, 129, 1000, 10240, 70000, 300000};
                 const std::size_t n = lengths[rng() % (sizeof(lengths) / sizeof(lengths[0]))];
-                const Step want = apply(reference, op, a, n);
+#if defined(_WIN32)
+                const qpdf_offset_t before = reference.tell();
+#endif
+                Step want = apply(reference, op, a, n);
+#if defined(_WIN32)
+                // The UCRT's _fseeki64 loses the stream position when it refuses a seek (tell() then reports where
+                // the file descriptor stands). glibc's fseeko keeps it, and so does SourceFile on every system, so that
+                // qpdf's recovery sees the same positions everywhere: the reference is put back where glibc leaves it.
+                if (want.threw && op >= 1 && op <= 3) {
+                    reference.seek(before, SEEK_SET);
+                    want.pos = reference.tell();
+                    want.last = reference.getLastOffset();
+                }
+#endif
                 const Step got = apply(*source, op, a, n);
                 refused += want.threw;
                 read_bytes += op == 0 && want.ret > 0;
