@@ -102,10 +102,41 @@ Method, environment, every measurement, the worst cases, and how to repeat the r
 
 ## Installation
 
-`dox-validate` is built from source. Linux is the tested platform; builds have been tested on Arch Linux and
-Debian 13. Other systems are untested.
+`dox-validate` runs natively on **Linux x86_64**, **Windows x86_64** and **macOS** (Apple silicon and Intel). Every
+platform reports the same findings for the same file: continuous integration builds and tests each one natively and
+compares their reports on the whole test corpus byte for byte (`.github/workflows/ci.yml`).
 
-**Requirements:** a C++20 compiler (GCC 14 or newer), CMake ≥ 3.20, Ninja (or Make), pkg-config, Python 3 (build
+### Ready-made binaries
+
+Each package holds `dox-validate`, the legacy name `eqx-validate`, and the licence notices in `share/doc/dox_validate/`.
+It needs nothing but the operating system: qpdf, pugixml, zlib, libjpeg-turbo and the C++ runtime are linked in.
+Packages of tagged versions are attached to the [GitHub releases](https://github.com/EqualDoX/DoX-Validate/releases);
+every CI run keeps them as workflow artifacts (`package-<platform>`).
+
+| Platform | Package | Requires |
+|---|---|---|
+| Linux x86_64 | `dox-validate-VERSION-linux-x86_64.tar.gz` | glibc 2.28 or newer (Debian 10, Ubuntu 18.10, RHEL 8 and later) |
+| Windows x86_64 | `dox-validate-VERSION-windows-x86_64.zip` | Windows 10 or newer |
+| macOS Apple silicon | `dox-validate-VERSION-macos-arm64.tar.gz` | macOS 11 or newer |
+| macOS Intel | `dox-validate-VERSION-macos-x86_64.tar.gz` | macOS 11 or newer |
+
+```console
+$ tar -xzf dox-validate-VERSION-linux-x86_64.tar.gz          # Linux, macOS
+$ dox-validate-VERSION-linux-x86_64/bin/dox-validate --version
+```
+
+```powershell
+PS> Expand-Archive dox-validate-VERSION-windows-x86_64.zip -DestinationPath .
+PS> .\dox-validate-VERSION-windows-x86_64\bin\dox-validate.exe report.pdf
+```
+
+The binaries are not code-signed. macOS quarantines a file downloaded with a browser: remove the attribute once with
+`xattr -dr com.apple.quarantine dox-validate-VERSION-macos-*`. Windows SmartScreen may ask for confirmation on the first
+start. Put `bin/` on the `PATH` or call the program with its path.
+
+### Building from source
+
+**Linux.** Requirements: a C++20 compiler (GCC 14 or newer), CMake ≥ 3.20, Ninja (or Make), pkg-config, Python 3 (build
 time only), and the development packages of **qpdf ≥ 12**, pugixml and zlib.
 
 | Distribution | Command |
@@ -114,7 +145,7 @@ time only), and the development packages of **qpdf ≥ 12**, pugixml and zlib.
 | Debian 13+, Ubuntu 25.10+ | `sudo apt install build-essential cmake ninja-build pkg-config python3 libqpdf-dev libpugixml-dev zlib1g-dev` |
 | Fedora 43+ | `sudo dnf install gcc-c++ cmake ninja-build pkgconf-pkg-config python3 qpdf-devel pugixml-devel zlib-devel` |
 
-Older releases (Debian 12, Ubuntu 24.04, Fedora 42) ship qpdf 11. On those systems, build
+Older releases (Debian 12, Ubuntu 24.04, Fedora 42) ship qpdf 11. On those systems use the static build below, or build
 [qpdf](https://github.com/qpdf/qpdf) 12 from source first.
 
 ```console
@@ -138,8 +169,38 @@ $ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOX_STATIC_DEPS=ON
 This downloads the release archives of qpdf 12.4.2 and pugixml 1.16 at configure time, checks them against pinned
 SHA-256 values, and links them and the C++ runtime statically (the static libstdc++ is part of GCC on Arch and
 Debian; Fedora needs `libstdc++-static`). It needs the development packages of libjpeg and zlib instead of those of
-qpdf and pugixml, and has been built on Arch Linux only. The reports are the same as those of the default build. See
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#shared-or-static-dependencies).
+qpdf and pugixml. The reports are the same as those of the default build. See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#shared-or-static-dependencies). Adding `-DDOX_BUNDLED_CODECS=ON` also builds
+zlib 1.4 and libjpeg-turbo 3.2.1 from pinned sources (libjpeg-turbo needs [NASM](https://nasm.us) on x86_64): the
+binary then needs only libc, as the Linux release package does.
+
+**Windows** (native, no WSL). Build with MinGW-w64 GCC in the [MSYS2](https://www.msys2.org) UCRT64 environment; MSVC is
+not supported. In the *MSYS2 UCRT64* shell:
+
+```console
+$ pacman -S --needed git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
+      mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-python
+$ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+$ ninja -C build
+```
+
+**macOS** (Xcode command line tools and [Homebrew](https://brew.sh)):
+
+```console
+$ brew install cmake ninja nasm pkgconf
+$ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+$ ninja -C build
+```
+
+On Windows and macOS `DOX_STATIC_DEPS` and `DOX_BUNDLED_CODECS` are on by default: the configure step downloads the
+pinned archives of qpdf, pugixml, zlib and libjpeg-turbo (or uses them from `build/deps/` for an offline build) and the
+result is self-contained. `cmake --install build --prefix DIR` installs the program and the licence notices.
+
+**What differs between the platforms.** Nothing in the reports. `--max-memory-mb` is enforced on every platform with
+what it offers: an address-space limit (`RLIMIT_AS`) on Linux, a job object's limit of committed memory on Windows,
+and a count of the heap and the validation stacks on macOS (which does not enforce `RLIMIT_AS`); in each case what does
+not fit is reported as not processed or incomplete. On Windows the legacy name is a copy, `eqx-validate.exe`. In the
+`--dump` debug view the role-map lines follow the C++ library's hash order, which differs on macOS.
 
 ## Usage
 
@@ -288,7 +349,8 @@ $ build/dox-validate --self-check     # every catalogue rule has exactly one eva
 ```
 
 The unit tests need no external tools. The test corpus and the end-to-end test suite are described in
-[tests/README.md](tests/README.md).
+[tests/README.md](tests/README.md). `bench/platform_reports.py` records the outputs of a binary for every test document
+in every output mode and compares such records between platforms; CI runs it on every push.
 
 ## Documentation
 

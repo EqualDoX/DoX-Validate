@@ -108,54 +108,16 @@ jobs:
           path: build/deps/*.tar.gz
           key: deps-archives-${{ hashFiles('CMakeLists.txt') }}
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $DEPS_ARGS $CMAKE_EXTRA
+        run: bash .github/scripts/annotate.sh "configure ${{ matrix.id }}" cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $DEPS_ARGS $CMAKE_EXTRA
       - name: Build
-        run: cmake --build build
+        run: bash .github/scripts/annotate.sh "build ${{ matrix.id }}" cmake --build build
       - name: Unit tests
-        run: build/eqx-unit-tests
+        run: bash .github/scripts/annotate.sh "unit tests ${{ matrix.id }}" build/eqx-unit-tests
       - name: Self-check
-        run: build/dox-validate --self-check | tail -1
+        run: bash .github/scripts/annotate.sh "self-check ${{ matrix.id }}" build/dox-validate --self-check
 
-      - name: Package
-        run: |
-          version=$(build/dox-validate --version | awk '{print $2}')
-          case "$GITHUB_REF" in
-            refs/tags/v*) label="${GITHUB_REF#refs/tags/}"
-                          # a release carries the version the binary reports
-                          [ "$label" = "v$version" ] || { echo "::error::tag $label but dox-validate --version says $version"; exit 1; } ;;
-            *)            label="v$version-${GITHUB_SHA::8}" ;;
-          esac
-          name="dox-validate-$label-${{ matrix.id }}"
-          cmake --install build --prefix "dist/$name"
-          cp README.md "dist/$name/"
-          case "${{ matrix.id }}" in
-            windows-*) cp "dist/$name/bin/dox-validate.exe" "dist/$name/bin/eqx-validate.exe"
-                       (cd dist && cmake -E tar cf "$name.zip" --format=zip "$name") ;;
-            *)         ln -s dox-validate "dist/$name/bin/eqx-validate"
-                       (cd dist && cmake -E tar czf "$name.tar.gz" "$name") ;;
-          esac
-          echo "PKG=$name" >> "$GITHUB_ENV"
-          ls -la dist
-      - name: The package needs only the system's libraries
-        run: |
-          bin="dist/$PKG/bin/dox-validate"
-          case "${{ matrix.id }}" in
-            linux-*)
-              ldd "$bin"
-              ! ldd "$bin" | grep -vE 'linux-vdso|libc\.so|libm\.so|ld-linux|libpthread|libdl\.so|librt\.so'
-              objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 ;;
-            windows-*)
-              objdump -p "$bin.exe" | grep 'DLL Name'
-              ! objdump -p "$bin.exe" | grep 'DLL Name' | grep -viE 'kernel32|api-ms-win-crt|ucrtbase|advapi32|shell32|bcrypt|user32|ws2_32|msvcrt|ntdll' ;;
-            macos-*)
-              otool -L "$bin"
-              ! otool -L "$bin" | tail -n +2 | grep -vE '/usr/lib/libSystem|/usr/lib/libc\+\+'
-              otool -l "$bin" | grep -A3 LC_BUILD_VERSION | grep -E 'minos|platform' ;;
-          esac
-          test -f "dist/$PKG/share/doc/dox_validate/third-party/zlib/LICENSE"
-          test -f "dist/$PKG/share/doc/dox_validate/third-party/libjpeg-turbo/README.ijg"
-          test -f "dist/$PKG/share/doc/dox_validate/THIRD_PARTY_NOTICES.md"
-          find "dist/$PKG/share/doc/dox_validate/third-party" -type f
+      - name: Package, and check that it needs only the system's libraries and has the licence notices
+        run: bash .github/scripts/annotate.sh "package ${{ matrix.id }}" bash .github/scripts/package.sh ${{ matrix.id }}
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.id }}
@@ -209,9 +171,9 @@ jobs:
       - name: Black-box test suite
         run: |
           python -m pip install --quiet -r tests/requirements.txt
-          python -m pytest -q -p no:cacheprovider tests
+          bash .github/scripts/annotate.sh "test suite ${{ matrix.id }}" python -m pytest -q -p no:cacheprovider -rfE tests
       - name: Reports of every test document in every mode
-        run: python -I bench/platform_reports.py record "$DOX_VALIDATE" --root tests/corpus --label ${{ matrix.id }} --out reports-${{ matrix.id }}.json.gz
+        run: bash .github/scripts/annotate.sh "reports ${{ matrix.id }}" python -I bench/platform_reports.py record "$DOX_VALIDATE" --root tests/corpus --label ${{ matrix.id }} --out reports-${{ matrix.id }}.json.gz
       - uses: actions/upload-artifact@v4
         with:
           name: reports-${{ matrix.id }}
@@ -236,14 +198,14 @@ jobs:
       - name: Build
         run: |
           tar -xzf corpus.tgz -C tests/corpus
-          CC=gcc-14 CXX=g++-14 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOX_STATIC_DEPS=ON
-          cmake --build build
+          CC=gcc-14 CXX=g++-14 bash .github/scripts/annotate.sh "configure linux-system" cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOX_STATIC_DEPS=ON
+          bash .github/scripts/annotate.sh "build linux-system" cmake --build build
           ldd build/dox-validate
       - name: Tests
         run: |
-          build/eqx-unit-tests
+          bash .github/scripts/annotate.sh "unit tests linux-system" build/eqx-unit-tests
           python -m pip install --quiet -r tests/requirements.txt
-          DOX_VALIDATE=build/dox-validate python -m pytest -q -p no:cacheprovider tests
+          DOX_VALIDATE=build/dox-validate bash .github/scripts/annotate.sh "test suite linux-system" python -m pytest -q -p no:cacheprovider -rfE tests
       - name: Reports
         run: python -I bench/platform_reports.py record build/dox-validate --root tests/corpus --label linux-x86_64-system --out reports-linux-x86_64-system.json.gz
       - uses: actions/upload-artifact@v4
