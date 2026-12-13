@@ -317,12 +317,6 @@ endif()
 add_executable(dox-validate ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp)
 target_link_libraries(dox-validate PRIVATE eqx_core dox_heap)
 target_link_options(dox-validate PRIVATE ${DOX_LINK_OPTIONS})
-if(WIN32)
-  # The validation stack (kStackBytes in src/main.cpp) is the main thread's: 256 MiB reserved and committed, so that it
-  # counts against --max-memory-mb from the start as it does on Linux and never fails to grow.
-  # -Xlinker passes the argument as it is (LINKER: would become -Wl, which splits at the comma).
-  target_link_options(dox-validate PRIVATE "SHELL:-Xlinker --stack=268435456,268435456")
-endif()
 install(TARGETS dox-validate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # License and third-party notices travel with every installed binary (MPL-2.0, BSD-3-Clause, Apache-2.0 notices).
 install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DOCDIR})

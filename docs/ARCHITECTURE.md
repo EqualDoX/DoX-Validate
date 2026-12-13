@@ -160,7 +160,7 @@ original Linux-only program.
 
 | | Linux (glibc) | Windows (MinGW-w64, UCRT) | macOS (Apple Clang, libc++) |
 |---|---|---|---|
-| 256 MiB validation stack | `mmap` + `ucontext`, on the main thread; workers are threads | the main thread's stack (PE header `--stack 256 MiB`); workers are threads with committed 256 MiB stacks | a thread with a 256 MiB stack, also for one file |
+| 256 MiB validation stack | `mmap` + `ucontext`, on the main thread; workers are threads | a thread with a committed 256 MiB stack, also for one file (a stack size in the executable's header would be committed for every thread the system starts) | a thread with a 256 MiB stack, also for one file |
 | `--max-memory-mb` | `RLIMIT_AS` | job object, `JOB_OBJECT_LIMIT_PROCESS_MEMORY` (committed memory) | a count of every heap allocation (`operator new`, pugixml, qpdf's zlib and libjpeg) plus 256 MiB per validation stack, since macOS does not enforce `RLIMIT_AS` |
 | Formula | value × threads + stacks | the same | the same |
 | Reading the file | `pread` | `ReadFile` with an offset (`CreateFileW`, shared for reading, writing and deletion) | `pread` |

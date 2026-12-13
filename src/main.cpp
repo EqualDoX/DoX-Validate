@@ -157,7 +157,7 @@ constexpr bool kFullTeardown = kSanitized;
 
 // Every validation runs on a stack of this size, whatever RLIMIT_STACK says (8 MiB, 16 MiB, unlimited = 2 MiB threads):
 // the recursion limits of the interpreter and the structure walkers (ARCHITECTURE.md section 3) are sized for it.
-// Windows: the main thread gets it from the executable's header (CMakeLists.txt, --stack), checked in main().
+// Windows and macOS: a thread with a stack of this size (run_on_big_stack).
 constexpr std::size_t kStackBytes = std::size_t(256) << 20;
 // Decoded size of one stream: a filter bomb ends as an undecodable stream (rules incomplete), it cannot fill the memory.
 constexpr unsigned long long kMaxDecodedStreamBytes = 1ull << 30;
@@ -489,25 +489,12 @@ bool run_on_big_stack(std::function<void()>& fn) {
     makecontext(&big_ctx, +[] { (*target)(); }, 0);
     return swapcontext(&main_ctx, &big_ctx) == 0;
 }
-#elif defined(_WIN32)
-// The main thread's stack is the size the executable's header gives (CMakeLists.txt: --stack, reserved and committed). If
-// a build lacks it, fn runs on a thread with the big stack instead.
-bool run_on_big_stack(std::function<void()>& fn) {
-    ULONG_PTR low = 0, high = 0;
-    GetCurrentThreadStackLimits(&low, &high);
-    if (high - low >= kStackBytes) {
-        fn();
-        return true;
-    }
-    Thread t;
-    t.fn = fn;
-    if (!start_thread(t)) return false;
-    join_thread(t);
-    return true;
-}
 #else
-// macOS: the main thread's stack is limited by the system (8 MiB, at most 64 MiB with ulimit -s), so fn runs on a thread with the
-// big stack. Nothing is lost by the second thread there: libc++'s shared_ptr counts and the system malloc are always atomic.
+// macOS: the main thread's stack is limited by the system (8 MiB, at most 64 MiB with ulimit -s). Windows: the
+// executable's header could give the main thread a bigger one, but its commit size applies to every thread the system
+// starts with the default size as well (the loader's and the thread pool's), which would commit 256 MiB each. So fn runs
+// on a thread with the big stack (committed on Windows, see start_thread). Nothing is lost by the second thread there:
+// the C++ runtime's shared_ptr counts and the system malloc are atomic on both.
 bool run_on_big_stack(std::function<void()>& fn) {
     Thread t;
     t.fn = fn;
