@@ -1,0 +1,5 @@
+# Test documents are compared byte for byte: no line-end conversion on any checkout (Git for Windows converts text
+# files by default, and a PDF without a NUL byte near its start looks like text).
+*.pdf binary
+# Shell scripts run with bash on Windows, too.
+*.sh text eol=lf
