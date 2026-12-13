@@ -231,3 +231,18 @@ qpdf 12.4.2 (Apache License 2.0, with its native crypto provider) and pugixml 1.
 release archives and links them into the binary, together with the compiler's C++ runtime (libstdc++ and libgcc:
 GPL-3.0-or-later with the GCC Runtime Library Exception). zlib and libjpeg stay shared libraries of the system. A
 binary distribution of such a build embeds these libraries and must include their notices.
+
+`-DDOX_BUNDLED_CODECS=ON` (the default on Windows and macOS, and the configuration of the release packages) also builds
+zlib 1.4 (zlib License) and libjpeg-turbo 3.2.1 (IJG License, BSD-3-Clause and zlib License, as listed in its
+`LICENSE.md`) from their upstream release archives, checked against pinned SHA-256 values, and links them into the
+binary. Platform runtimes in addition to the above:
+
+| Platform | Runtime linked into the binary | License |
+|---|---|---|
+| Linux | libstdc++, libgcc (GCC) | GPL-3.0-or-later with the GCC Runtime Library Exception |
+| Windows (MinGW-w64) | libstdc++, libgcc (GCC); MinGW-w64 runtime and winpthreads | GCC: as above; MinGW-w64 runtime: ZPL-2.1 and public-domain parts; winpthreads: MIT and BSD-3-Clause, as listed in their `COPYING` files |
+| macOS | none: libc++ and libSystem are parts of the operating system | — |
+
+`cmake --install` installs the licence files of every embedded library to `share/doc/dox_validate/third-party/`
+(on Windows including those of the MinGW-w64 runtime, taken from the toolchain), next to this file, `LICENSE` and
+`LICENSES/`. Every release package contains them.

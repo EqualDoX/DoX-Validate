@@ -2,7 +2,8 @@
 
 `dox-validate` is a C++20 command-line program. It parses untrusted PDFs, interprets every content stream, reads
 embedded font programs and XMP metadata, and evaluates about 2000 rules. It was designed to start quickly, run with
-bounded memory, scale across files in parallel, and build on a plain Linux system from distribution packages.
+bounded memory, scale across files in parallel, and build on a plain Linux system from distribution packages. It
+also builds and runs natively on Windows (MinGW-w64) and macOS; see [Platforms](#platforms).
 
 ## Technology
 
@@ -140,7 +141,8 @@ directory.
   - address space: `--max-memory-mb` (default 4096 MiB per concurrently validated file) sets `RLIMIT_AS` for the
     process to that value times the number of worker threads, plus their stacks. It never raises a limit that is
     already lower, and it is not applied in sanitizer builds. A file that does not fit is reported as not
-    processed or incomplete;
+    processed or incomplete. Windows and macOS apply the same amount with their own means (see
+    [Platforms](#platforms));
   - limits that qpdf itself enforces (container sizes, nesting, errors per object). These are detected with
     qpdf ≥ 12.3. The count is per process, so with `--jobs`, a limit hit in one file also marks files validated
     at the same time as incomplete, which errs on the safe side.
@@ -148,6 +150,33 @@ directory.
   reconstruction. If qpdf meets damage only after the rules have started reading, the file is read again through
   a recovered view. Either way the repairs are listed in `diagnostics`, `file_repaired` is `true`, and every rule
   is marked incomplete.
+
+## Platforms
+
+The platform layer is small and kept apart from the rules: `src/main.cpp` (validation stacks and threads, the memory
+limit, the command line), `src/core/source_file.cpp` (reading the file), `src/util/platform.cpp` (UTF-8 paths, giving
+free heap back) and `src/util/heap_limit.cpp` (the memory count on macOS). On Linux the code paths are those of the
+original Linux-only program.
+
+| | Linux (glibc) | Windows (MinGW-w64, UCRT) | macOS (Apple Clang, libc++) |
+|---|---|---|---|
+| 256 MiB validation stack | `mmap` + `ucontext`, on the main thread; workers are threads | the main thread's stack (PE header `--stack 256 MiB`); workers are threads with committed 256 MiB stacks | a thread with a 256 MiB stack, also for one file |
+| `--max-memory-mb` | `RLIMIT_AS` | job object, `JOB_OBJECT_LIMIT_PROCESS_MEMORY` (committed memory) | a count of every heap allocation (`operator new`, pugixml, qpdf's zlib and libjpeg) plus 256 MiB per validation stack, since macOS does not enforce `RLIMIT_AS` |
+| Formula | value × threads + stacks | the same | the same |
+| Reading the file | `pread` | `ReadFile` with an offset (`CreateFileW`, shared for reading, writing and deletion) | `pread` |
+| Paths | bytes | UTF-8 on the command line (`CommandLineToArgvW`), UTF-16 to the system | bytes |
+| `eqx-validate` | symbolic link | a copy, `eqx-validate.exe` | symbolic link |
+
+In each case a file that does not fit is reported as not processed or incomplete, never as passed. What counts
+differs at the edges (mappings that only one system has, allocator overhead), so a file close to the limit can fit
+on one system and not on another. If the memory limit cannot be set on Windows, the program stops with exit status 2
+instead of running without it.
+
+The reports are the same on every platform. Integer types that differ between LP64 and LLP64 (`long`) are not used
+for values that reach the output, and floating-point contraction is off (`-ffp-contract=off`), so arm64 does not fuse
+multiply-adds that x86-64 rounds twice. CI compares the output of every test document in every mode between the
+platforms. The one known difference is the `--dump` debug view: its role-map lines follow the hash order of the C++
+library, which differs between libstdc++ and libc++.
 
 ## Result basis and compatibility name
 
