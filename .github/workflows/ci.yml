@@ -1,0 +1,293 @@
+# Native builds, tests and the cross-platform comparison of dox-validate on Linux, Windows and macOS.
+#
+#   corpus        the test documents once (generated size tiers, public documents): every platform gets the same files
+#   build         one self-contained binary per platform (static qpdf, pugixml, zlib, libjpeg-turbo), its unit tests,
+#                 a package with the licence notices, and a check that it needs nothing but the system's libraries
+#   test          each package on a fresh runner without build tools: the complete black-box suite, and the reports
+#                 of every test document in every output mode
+#   linux-system  the existing Linux configuration (DOX_STATIC_DEPS with the distribution's zlib and libjpeg)
+#   compare       the reports of every platform against Linux, byte for byte
+#   release       on a tag v*: a DRAFT release with the packages (published by hand)
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  PYTHONUTF8: "1"   # the test suite reads its JSON files as UTF-8 on Windows as well
+
+jobs:
+  corpus:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: tests/corpus/.cache/public
+          key: public-${{ hashFiles('tests/corpus/public/manifest.json') }}
+      - name: Generate the size tiers
+        run: python3 tests/corpus/generate.py --large
+      - name: Fetch the public documents (verified by sha256; what cannot be fetched is left out for every platform)
+        continue-on-error: true
+        run: python3 tests/corpus/fetch_public.py --all
+      - name: Pack
+        run: |
+          python3 tests/corpus/fetch_public.py --all --verify || true
+          tar -czf corpus.tgz -C tests/corpus .cache/generated .cache/public
+          find tests/corpus/.cache -name '*.pdf' | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: corpus
+          path: corpus.tgz
+          retention-days: 7
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: linux-x86_64
+            runner: ubuntu-24.04
+            container: quay.io/pypa/manylinux_2_28_x86_64   # glibc 2.28: runs on every current distribution
+          - id: windows-x86_64
+            runner: windows-2025
+          - id: macos-arm64
+            runner: macos-15
+          - id: macos-x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: ${{ startsWith(matrix.id, 'windows') && 'msys2 {0}' || 'bash' }}
+    env:
+      DEPS_ARGS: -DDOX_STATIC_DEPS=ON -DDOX_BUNDLED_CODECS=ON
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain (manylinux)
+        if: startsWith(matrix.id, 'linux')
+        run: |
+          dnf install -y nasm || dnf install -y --enablerepo=powertools nasm
+          /opt/python/cp312-cp312/bin/python -m pip install --quiet cmake ninja
+          echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH"
+          gcc --version | head -1
+      - name: Toolchain (MSYS2 UCRT64)
+        if: startsWith(matrix.id, 'windows')
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-binutils
+      - name: Toolchain (macOS)
+        if: startsWith(matrix.id, 'macos')
+        run: |
+          brew install ninja nasm pkgconf
+          echo "CMAKE_EXTRA=-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+          clang --version | head -1
+
+      - uses: actions/cache@v4
+        with:
+          path: build/deps/*.tar.gz
+          key: deps-archives-${{ hashFiles('CMakeLists.txt') }}
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $DEPS_ARGS $CMAKE_EXTRA
+      - name: Build
+        run: cmake --build build
+      - name: Unit tests
+        run: build/eqx-unit-tests
+      - name: Self-check
+        run: build/dox-validate --self-check | tail -1
+
+      - name: Package
+        run: |
+          version=$(build/dox-validate --version | awk '{print $2}')
+          case "$GITHUB_REF" in
+            refs/tags/v*) label="${GITHUB_REF#refs/tags/}"
+                          # a release carries the version the binary reports
+                          [ "$label" = "v$version" ] || { echo "::error::tag $label but dox-validate --version says $version"; exit 1; } ;;
+            *)            label="v$version-${GITHUB_SHA::8}" ;;
+          esac
+          name="dox-validate-$label-${{ matrix.id }}"
+          cmake --install build --prefix "dist/$name"
+          cp README.md "dist/$name/"
+          case "${{ matrix.id }}" in
+            windows-*) cp "dist/$name/bin/dox-validate.exe" "dist/$name/bin/eqx-validate.exe"
+                       (cd dist && cmake -E tar cf "$name.zip" --format=zip "$name") ;;
+            *)         ln -s dox-validate "dist/$name/bin/eqx-validate"
+                       (cd dist && cmake -E tar czf "$name.tar.gz" "$name") ;;
+          esac
+          echo "PKG=$name" >> "$GITHUB_ENV"
+          ls -la dist
+      - name: The package needs only the system's libraries
+        run: |
+          bin="dist/$PKG/bin/dox-validate"
+          case "${{ matrix.id }}" in
+            linux-*)
+              ldd "$bin"
+              ! ldd "$bin" | grep -vE 'linux-vdso|libc\.so|libm\.so|ld-linux|libpthread|libdl\.so|librt\.so'
+              objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 ;;
+            windows-*)
+              objdump -p "$bin.exe" | grep 'DLL Name'
+              ! objdump -p "$bin.exe" | grep 'DLL Name' | grep -viE 'kernel32|api-ms-win-crt|ucrtbase|advapi32|shell32|bcrypt|user32|ws2_32|msvcrt|ntdll' ;;
+            macos-*)
+              otool -L "$bin"
+              ! otool -L "$bin" | tail -n +2 | grep -vE '/usr/lib/libSystem|/usr/lib/libc\+\+'
+              otool -l "$bin" | grep -A3 LC_BUILD_VERSION | grep -E 'minos|platform' ;;
+          esac
+          test -f "dist/$PKG/share/doc/dox_validate/third-party/zlib/LICENSE"
+          test -f "dist/$PKG/share/doc/dox_validate/third-party/libjpeg-turbo/README.ijg"
+          test -f "dist/$PKG/share/doc/dox_validate/THIRD_PARTY_NOTICES.md"
+          find "dist/$PKG/share/doc/dox_validate/third-party" -type f
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.id }}
+          path: dist/*.*
+          retention-days: 30
+
+  test:
+    needs: [corpus, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Fresh runners without the build toolchains, other system versions than the build machines.
+          - id: linux-x86_64
+            runner: ubuntu-22.04
+          - id: windows-x86_64
+            runner: windows-2022
+          - id: macos-arm64
+            runner: macos-14
+          - id: macos-x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-${{ matrix.id }}
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: corpus
+      - name: Unpack
+        run: |
+          tar -xzf corpus.tgz -C tests/corpus
+          cd dist
+          for f in *.zip; do [ -e "$f" ] && python -m zipfile -e "$f" .; done
+          for f in *.tar.gz; do [ -e "$f" ] && tar -xzf "$f"; done
+          cd ..
+          pkg=$(find dist -maxdepth 1 -mindepth 1 -type d | head -1)
+          exe=""; case "${{ matrix.id }}" in windows-*) exe=.exe;; esac
+          # relative to the checkout (the test suite and the record take it so on every system)
+          echo "DOX_VALIDATE=$pkg/bin/dox-validate$exe" >> "$GITHUB_ENV"
+          "$pkg/bin/dox-validate$exe" --version
+          "$pkg/bin/eqx-validate$exe" --version
+      - name: Black-box test suite
+        run: |
+          python -m pip install --quiet -r tests/requirements.txt
+          python -m pytest -q -p no:cacheprovider tests
+      - name: Reports of every test document in every mode
+        run: python -I bench/platform_reports.py record "$DOX_VALIDATE" --root tests/corpus --label ${{ matrix.id }} --out reports-${{ matrix.id }}.json.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reports-${{ matrix.id }}
+          path: reports-${{ matrix.id }}.json.gz
+          retention-days: 7
+
+  linux-system:
+    # The configuration the EqualDoX deployment and the benchmarks use: qpdf and pugixml static, zlib and libjpeg-turbo
+    # the distribution's.
+    needs: corpus
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Toolchain
+        run: sudo apt-get update -q && sudo apt-get install -y -q g++-14 ninja-build pkg-config zlib1g-dev libjpeg-turbo8-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: corpus
+      - name: Build
+        run: |
+          tar -xzf corpus.tgz -C tests/corpus
+          CC=gcc-14 CXX=g++-14 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOX_STATIC_DEPS=ON
+          cmake --build build
+          ldd build/dox-validate
+      - name: Tests
+        run: |
+          build/eqx-unit-tests
+          python -m pip install --quiet -r tests/requirements.txt
+          DOX_VALIDATE=build/dox-validate python -m pytest -q -p no:cacheprovider tests
+      - name: Reports
+        run: python -I bench/platform_reports.py record build/dox-validate --root tests/corpus --label linux-x86_64-system --out reports-linux-x86_64-system.json.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reports-linux-x86_64-system
+          path: reports-linux-x86_64-system.json.gz
+          retention-days: 7
+
+  compare:
+    needs: [test, linux-system]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: reports-*
+          merge-multiple: true
+      - name: Identical outputs on every platform
+        run: |
+          ls -la reports-*.json.gz
+          others=$(ls reports-*.json.gz | grep -v '^reports-linux-x86_64.json.gz$')
+          python3 -I bench/platform_reports.py compare reports-linux-x86_64.json.gz $others
+
+  release:
+    needs: [test, compare]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Draft release (published by hand after review)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "DoX-Validate $GITHUB_REF_NAME" \
+            --notes "Self-contained binaries for Linux x86_64 (glibc 2.28 or later), Windows x86_64 and macOS (arm64, x86_64; macOS 11 or later). Installation and use: README.md, section Installation. Licence notices are in share/doc/dox_validate of every package." \
+            *

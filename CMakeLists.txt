@@ -322,6 +322,33 @@ install(TARGETS dox-validate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # License and third-party notices travel with every installed binary (MPL-2.0, BSD-3-Clause, Apache-2.0 notices).
 install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(DIRECTORY LICENSES DESTINATION ${CMAKE_INSTALL_DOCDIR})
+# The licence files of the libraries a self-contained build embeds, as their projects publish them.
+if(DOX_STATIC_DEPS)
+  set(DOX_TP ${CMAKE_INSTALL_DOCDIR}/third-party)
+  install(FILES ${DOX_QPDF_SOURCE}/LICENSE.txt ${DOX_QPDF_SOURCE}/NOTICE.md DESTINATION ${DOX_TP}/qpdf)
+  install(FILES ${DOX_DEPS_DIR}/src/pugixml-${DOX_PUGIXML_VERSION}/LICENSE.md DESTINATION ${DOX_TP}/pugixml)
+  if(DOX_BUNDLED_CODECS)
+    install(FILES ${DOX_ZLIB_SOURCE}/LICENSE DESTINATION ${DOX_TP}/zlib)
+    install(FILES ${DOX_DEPS_DIR}/src/libjpeg-turbo-${DOX_JPEG_VERSION}/LICENSE.md
+                  ${DOX_DEPS_DIR}/src/libjpeg-turbo-${DOX_JPEG_VERSION}/README.ijg DESTINATION ${DOX_TP}/libjpeg-turbo)
+  endif()
+  if(MINGW)
+    # -static links the MinGW-w64 runtime, winpthreads, libstdc++ and libgcc in: their notices, from the toolchain
+    # (MSYS2 installs them under share/licenses).
+    get_filename_component(DOX_MINGW_PREFIX ${CMAKE_CXX_COMPILER} DIRECTORY)
+    get_filename_component(DOX_MINGW_PREFIX ${DOX_MINGW_PREFIX} DIRECTORY)
+    file(GLOB DOX_MINGW_LICENSES LIST_DIRECTORIES true ${DOX_MINGW_PREFIX}/share/licenses/crt
+         ${DOX_MINGW_PREFIX}/share/licenses/winpthreads ${DOX_MINGW_PREFIX}/share/licenses/gcc-libs
+         ${DOX_MINGW_PREFIX}/share/licenses/libwinpthread ${DOX_MINGW_PREFIX}/share/licenses/headers)
+    if(NOT DOX_MINGW_LICENSES)
+      message(FATAL_ERROR "The MinGW-w64 runtime licences were not found under ${DOX_MINGW_PREFIX}/share/licenses")
+    endif()
+    foreach(dir ${DOX_MINGW_LICENSES})
+      get_filename_component(name ${dir} NAME)
+      install(DIRECTORY ${dir}/ DESTINATION ${DOX_TP}/mingw-w64-${name})
+    endforeach()
+  endif()
+endif()
 
 # Legacy name used by existing EqualDoX tooling: a link to dox-validate in the build tree (not installed).
 # `ninja eqx-validate` builds it (and dox-validate). Windows: a copy, eqx-validate.exe (a symbolic link needs a privilege
