@@ -4,6 +4,8 @@
 #include <cstring>
 #include <memory>
 
+#include "util/platform.h"
+
 #if defined(__x86_64__) && defined(__GNUC__)
 #include <cpuid.h>
 #include <immintrin.h>
@@ -169,7 +171,7 @@ std::string Sha256::hex() {
 }
 
 std::string sha256_file(const std::string& path) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
+    std::FILE* f = fopen_utf8(path, "rb");
     if (!f) return {};
     constexpr std::size_t kChunk = std::size_t(1) << 16;
     const std::unique_ptr<unsigned char[]> buf(new unsigned char[kChunk]);

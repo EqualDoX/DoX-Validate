@@ -262,21 +262,21 @@ struct ColourPage {
 void colour_page(const ContentModel& cm, std::vector<ColourRun>& rs, std::vector<ColourRun>& scratch, const std::vector<int>& thin,
                  std::vector<ColourCandidate>& candidates) {
     // the usual colour per font and size (letters)
-    std::map<std::pair<int, long>, std::map<std::uint32_t, int>> usage;
+    std::map<std::pair<int, long long>, std::map<std::uint32_t, int>> usage;
     // (font, size in tenths of a point); the rounded size of the size asked last is kept: runs of one size come in rows
     double style_size = 0;
-    long style_tenths = 0;
+    long long style_tenths = 0;
     bool style_known = false;
     auto style = [&](const ColourRun& r) {
         if (!style_known || r.size != style_size) {
             style_size = r.size;
-            style_tenths = std::lround(r.size * 10);
+            style_tenths = std::llround(r.size * 10);
             style_known = true;
         }
         return std::make_pair(r.font, style_tenths);
     };
     for (const ColourRun& r : rs) usage[style(r)][colour_key(r.rgb)] += r.letters;
-    std::map<std::pair<int, long>, std::uint32_t> usual;
+    std::map<std::pair<int, long long>, std::uint32_t> usual;
     for (const auto& [k, m] : usage)
         usual[k] = std::max_element(m.begin(), m.end(), [](const auto& x, const auto& y) { return x.second < y.second; })->first;
     sort_by_base_x0(rs, scratch);   // std::sort by (base, x0)

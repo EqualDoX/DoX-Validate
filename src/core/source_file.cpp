@@ -1,8 +1,18 @@
 #include "core/source_file.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <qpdf/QPDFExc.hh>
 #include <qpdf/QUtil.hh>
@@ -12,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "util/platform.h"
 #include "util/sha256.h"
 
 namespace eqx {
@@ -26,6 +37,64 @@ constexpr std::size_t kWindowMax = std::size_t(1) << 18;
 constexpr std::size_t kWindowBack = 256;
 
 }  // namespace
+
+#if defined(_WIN32)
+
+// Opened for reading, shared as POSIX files are: others may still read, write, rename or delete the file.
+std::shared_ptr<SourceFile> SourceFile::open(const std::string& path) {
+    HANDLE h = CreateFileW(utf8_to_wide(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    // A regular file only (S_ISREG): not a directory (CreateFileW opens none without FILE_FLAG_BACKUP_SEMANTICS), a
+    // device such as NUL or CON, or a pipe.
+    LARGE_INTEGER size{};
+    if (GetFileType(h) != FILE_TYPE_DISK || !GetFileSizeEx(h, &size) || size.QuadPart < 0) {
+        CloseHandle(h);
+        return nullptr;
+    }
+    std::shared_ptr<SourceFile> f(new SourceFile());
+    f->name_ = path;
+    f->file_ = h;
+    f->size_ = static_cast<std::uint64_t>(size.QuadPart);
+    if (f->size_ <= kWholeFile) {
+        f->buf_cap_ = static_cast<std::size_t>(f->size_);
+        f->buf_.reset(new char[f->buf_cap_ + 1]);
+        std::size_t got = 0;
+        if (!f->read_at(0, f->buf_.get(), f->buf_cap_, &got) || got != f->buf_cap_) return nullptr;   // not what the size said
+        f->buf_len_ = got;
+        f->whole_ = true;
+    } else {
+        f->next_fill_ = kWindowMin;
+    }
+    return f;
+}
+
+SourceFile::~SourceFile() {
+    if (file_) CloseHandle(static_cast<HANDLE>(file_));
+}
+
+bool SourceFile::read_at(std::uint64_t offset, char* out, std::size_t n, std::size_t* got) {
+    std::size_t done = 0;
+    while (done < n) {
+        const std::uint64_t at = offset + done;
+        OVERLAPPED ov{};
+        ov.Offset = static_cast<DWORD>(at);
+        ov.OffsetHigh = static_cast<DWORD>(at >> 32);
+        const DWORD want = static_cast<DWORD>(std::min<std::size_t>(n - done, std::size_t(1) << 30));
+        DWORD r = 0;
+        if (!ReadFile(static_cast<HANDLE>(file_), out + done, want, &r, &ov)) {
+            if (GetLastError() == ERROR_HANDLE_EOF) break;   // at or behind the end of the file
+            *got = done;
+            return false;
+        }
+        if (r == 0) break;   // end of the file
+        done += r;
+    }
+    *got = done;
+    return true;
+}
+
+#else
 
 std::shared_ptr<SourceFile> SourceFile::open(const std::string& path) {
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
@@ -71,6 +140,8 @@ bool SourceFile::read_at(std::uint64_t offset, char* out, std::size_t n, std::si
     *got = done;
     return true;
 }
+
+#endif
 
 // Loads a window that starts at or shortly before `offset`. False on a read error.
 bool SourceFile::fill(std::uint64_t offset) {
@@ -147,7 +218,9 @@ void SourceFile::seek(qpdf_offset_t offset, int whence) {
     }
     if (ok && target < 0) ok = false;
     if (!ok) errno = EINVAL;
+#if !defined(_WIN32)   // Windows: a regular file accepts every position behind its end (SetFilePointerEx)
     else if (static_cast<std::uint64_t>(target) > size_ && ::lseek(fd_, static_cast<off_t>(target), SEEK_SET) == -1) ok = false;
+#endif
     if (!ok)
         QUtil::throw_system_error(std::string("seek to ") + name_ + ", offset " + std::to_string(offset) + " (" +
                                   std::to_string(whence) + ")");

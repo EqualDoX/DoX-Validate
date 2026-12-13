@@ -1,8 +1,23 @@
 // dox-validate (EqualDoX PDF Validator): standalone local PDF accessibility validator (PDF/UA-1, PDF/UA-2, WTPDF, WCAG 2.x).
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <shellapi.h>   // CommandLineToArgvW
+#else
 #include <pthread.h>
+#endif
+#if !defined(_WIN32) && !defined(__APPLE__)
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <ucontext.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -27,6 +42,8 @@
 #include "engine/validate.h"
 #include "report/output.h"
 #include "rules/module.h"
+#include "util/heap_limit.h"
+#include "util/platform.h"
 
 using namespace eqx;
 
@@ -83,9 +100,18 @@ void usage(std::FILE* f) {
 // --target any, and --version prints "eqx-validator VERSION".
 bool invoked_as_legacy_name(const char* argv0) {
     std::string_view a = argv0 ? argv0 : "";
+#if defined(_WIN32)
+    // C:\...\eqx-validate.exe, also with forward slashes; file names are case-insensitive there
+    std::size_t slash = a.find_last_of("/\\");
+    if (slash != std::string_view::npos) a.remove_prefix(slash + 1);
+    std::string name(a);
+    for (char& c : name) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    return name == "eqx-validate" || name == "eqx-validate.exe";
+#else
     std::size_t slash = a.find_last_of('/');
     if (slash != std::string_view::npos) a.remove_prefix(slash + 1);
     return a == "eqx-validate";
+#endif
 }
 
 // --target LIST -> basis; false on an unknown name or a mix of any/auto with target names.
@@ -131,12 +157,62 @@ constexpr bool kFullTeardown = kSanitized;
 
 // Every validation runs on a stack of this size, whatever RLIMIT_STACK says (8 MiB, 16 MiB, unlimited = 2 MiB threads):
 // the recursion limits of the interpreter and the structure walkers (ARCHITECTURE.md section 3) are sized for it.
+// Windows: the main thread gets it from the executable's header (CMakeLists.txt, --stack), checked in main().
 constexpr std::size_t kStackBytes = std::size_t(256) << 20;
 // Decoded size of one stream: a filter bomb ends as an undecodable stream (rules incomplete), it cannot fill the memory.
 constexpr unsigned long long kMaxDecodedStreamBytes = 1ull << 30;
 
+#if defined(_WIN32)
+
+struct Thread {
+    HANDLE id = nullptr;
+    std::function<void()> fn;
+};
+
+DWORD WINAPI thread_entry(void* p) {
+    static_cast<Thread*>(p)->fn();
+    return 0;
+}
+
+// Starts fn on a big stack. False: no thread could be created. The stack is committed when the thread starts (no
+// STACK_SIZE_PARAM_IS_A_RESERVATION): it counts against the memory limit from the start, as a mapped stack counts against
+// RLIMIT_AS on Linux, so that a deep recursion can never fail for want of memory the heap took.
+bool start_thread(Thread& t) {
+    t.id = CreateThread(nullptr, kStackBytes, thread_entry, &t, 0, nullptr);
+    return t.id != nullptr;
+}
+
+void join_thread(Thread& t) {
+    if (!t.id) return;
+    WaitForSingleObject(t.id, INFINITE);
+    CloseHandle(t.id);
+    t.id = nullptr;
+}
+
+// The limit of RLIMIT_AS as a limit of the process's committed memory: a job object (nested in one the caller may have
+// set, whose limit then still applies). Heap and the committed thread stacks count, as the address space does on Linux.
+void limit_memory(unsigned long long mb, unsigned threads) {
+    if (mb == 0 || kSanitized) return;
+    const unsigned long long bytes = mb * threads * (1ull << 20) + (static_cast<unsigned long long>(threads) + 1) * kStackBytes;
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    info.ProcessMemoryLimit = static_cast<SIZE_T>(bytes);
+    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof info) ||
+        !AssignProcessToJobObject(job, GetCurrentProcess())) {
+        // Never silently: the limit is part of what --max-memory-mb promises.
+        std::fprintf(stderr, "dox-validate: the memory limit could not be set (error %lu)\n", GetLastError());
+        std::fflush(stderr);
+        std::_Exit(2);
+    }
+    // The handle stays open: the job lives as long as this process.
+}
+
+#else
+
 struct Thread {
     pthread_t id{};
+    bool started = false;
     std::function<void()> fn;
 };
 
@@ -147,15 +223,41 @@ void* thread_entry(void* p) {
 
 // Starts fn on a big stack. False: no thread could be created.
 bool start_thread(Thread& t) {
+#if defined(__APPLE__)
+    if (!reserve_heap(kStackBytes)) return false;   // the stack counts against --max-memory-mb, see limit_memory
+#endif
     pthread_attr_t attr;
-    if (pthread_attr_init(&attr) != 0) return false;
-    pthread_attr_setstacksize(&attr, kStackBytes);
-    bool ok = pthread_create(&t.id, &attr, thread_entry, &t) == 0;
-    pthread_attr_destroy(&attr);
+    bool ok = pthread_attr_init(&attr) == 0;
+    if (ok) {
+        pthread_attr_setstacksize(&attr, kStackBytes);
+        ok = pthread_create(&t.id, &attr, thread_entry, &t) == 0;
+        pthread_attr_destroy(&attr);
+    }
+#if defined(__APPLE__)
+    if (!ok) unreserve_heap(kStackBytes);
+#endif
+    t.started = ok;
     return ok;
 }
 
-void limit_memory(unsigned long mb, unsigned threads) {
+void join_thread(Thread& t) {
+    if (t.started) pthread_join(t.id, nullptr);
+#if defined(__APPLE__)
+    if (t.started) unreserve_heap(kStackBytes);
+#endif
+    t.started = false;
+}
+
+#if defined(__APPLE__)
+// macOS accepts RLIMIT_AS but does not enforce it. The same limit is kept by counting (util/heap_limit.h) what the address
+// space holds on Linux: the heap, and a validation stack for every thread that has one (start_thread). An allocation
+// beyond the limit fails as under RLIMIT_AS, and so does starting a thread whose stack does not fit any more.
+void limit_memory(unsigned long long mb, unsigned threads) {
+    if (mb == 0 || kSanitized) return;
+    set_heap_limit(mb * threads * (1ull << 20) + (static_cast<unsigned long long>(threads) + 1) * kStackBytes);
+}
+#else
+void limit_memory(unsigned long long mb, unsigned threads) {
     if (mb == 0 || kSanitized) return;
     rlim_t bytes = static_cast<rlim_t>(mb) * threads * (1ull << 20) + (static_cast<rlim_t>(threads) + 1) * kStackBytes;
     rlimit cur{};
@@ -164,6 +266,9 @@ void limit_memory(unsigned long mb, unsigned threads) {
     rlimit lim{bytes, cur.rlim_max};
     setrlimit(RLIMIT_AS, &lim);
 }
+#endif
+
+#endif
 
 int self_check() {
     const Catalog& c = Catalog::get();
@@ -203,7 +308,7 @@ static int real_main(int argc, char** argv) {
     Pl_RunLength::setMemoryLimit(kMaxDecodedStreamBytes);
     bool json = false, pretty = false, verbose = false;
     unsigned jobs = 0;   // 0: not given, the CPU count (looked up only when there are several files)
-    unsigned long max_memory_mb = 4096;
+    unsigned long long max_memory_mb = 4096;
     Options opt;
     std::vector<std::string> files;
     const bool legacy_name = invoked_as_legacy_name(argc > 0 ? argv[0] : nullptr);
@@ -232,7 +337,7 @@ static int real_main(int argc, char** argv) {
         else if (a == "-v" || a == "--verbose") verbose = true;
         else if (a == "--jobs") jobs = static_cast<unsigned>(std::max(1, std::atoi(need("--jobs"))));
         else if (a == "--max-locations") opt.max_locations = static_cast<std::size_t>(std::max(1, std::atoi(need("--max-locations"))));
-        else if (a == "--max-memory-mb") max_memory_mb = std::strtoul(need("--max-memory-mb"), nullptr, 10);
+        else if (a == "--max-memory-mb") max_memory_mb = std::strtoull(need("--max-memory-mb"), nullptr, 10);
         else if (a == "--reference-dedup") opt.reference_dedup = true;
         else if (a == "--rules") {
             opt.rule_prefix = need("--rules");
@@ -351,7 +456,7 @@ static int real_main(int argc, char** argv) {
         }
         if (started == 0) worker();   // this thread already has the big stack
         for (std::size_t k = 0; k < n; ++k)
-            if (pool[k].id != pthread_t{}) pthread_join(pool[k].id, nullptr);
+            join_thread(pool[k]);
     }
     if (std::fflush(stdout) != 0 || !written) {
         std::fprintf(stderr, "dox-validate: the report could not be written\n");
@@ -368,6 +473,7 @@ static int real_main(int argc, char** argv) {
     return status;
 }
 
+#if !defined(_WIN32) && !defined(__APPLE__)
 // Runs fn on a big stack without starting a thread: with a second thread libstdc++ makes every shared_ptr count atomic and glibc
 // locks malloc, which costs 4 % on a tagged 479-page document (qpdf objects are shared_ptrs). False: no stack could be mapped.
 bool run_on_big_stack(std::function<void()>& fn) {
@@ -383,15 +489,61 @@ bool run_on_big_stack(std::function<void()>& fn) {
     makecontext(&big_ctx, +[] { (*target)(); }, 0);
     return swapcontext(&main_ctx, &big_ctx) == 0;
 }
+#elif defined(_WIN32)
+// The main thread's stack is the size the executable's header gives (CMakeLists.txt: --stack, reserved and committed). If
+// a build lacks it, fn runs on a thread with the big stack instead.
+bool run_on_big_stack(std::function<void()>& fn) {
+    ULONG_PTR low = 0, high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    if (high - low >= kStackBytes) {
+        fn();
+        return true;
+    }
+    Thread t;
+    t.fn = fn;
+    if (!start_thread(t)) return false;
+    join_thread(t);
+    return true;
+}
+#else
+// macOS: the main thread's stack is limited by the system (8 MiB, at most 64 MiB with ulimit -s), so fn runs on a thread with the
+// big stack. Nothing is lost by the second thread there: libc++'s shared_ptr counts and the system malloc are always atomic.
+bool run_on_big_stack(std::function<void()>& fn) {
+    Thread t;
+    t.fn = fn;
+    if (!start_thread(t)) return false;
+    join_thread(t);
+    return true;
+}
+#endif
 
+#if defined(_WIN32)
+// The arguments as UTF-8 (main's argv is in the ANSI code page, which cannot hold every file name), and stdout/stderr
+// in binary mode: the reports are the same bytes as on the other systems (no CR before LF).
+int main(int, char**) {
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (!wargv) return 3;
+    std::vector<std::string> args;
+    for (int i = 0; i < wargc; ++i) args.push_back(wide_to_utf8(wargv[i]));
+    LocalFree(wargv);
+    std::vector<char*> ptrs;
+    for (std::string& a : args) ptrs.push_back(a.data());
+    ptrs.push_back(nullptr);
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+    int argc = static_cast<int>(args.size());
+    char** argv = ptrs.data();
+#else
 int main(int argc, char** argv) {
+#endif
     int status = 0;
     std::function<void()> body = [&] { status = real_main(argc, argv); };
     if (kSanitized) {   // ASan does not follow a hand-made stack switch
         Thread t;
         t.fn = body;
         if (!start_thread(t)) return 4;
-        pthread_join(t.id, nullptr);
+        join_thread(t);
         return status;
     }
     if (!run_on_big_stack(body)) {

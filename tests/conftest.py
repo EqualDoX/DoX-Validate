@@ -26,6 +26,8 @@ sys.path.insert(0, str(CORPUS))
 BINARY = Path(os.environ.get("DOX_VALIDATE", ROOT / "build" / "dox-validate"))
 if not BINARY.is_absolute():
     BINARY = ROOT / BINARY
+if os.name == "nt" and not BINARY.suffix and not BINARY.exists():   # Windows: dox-validate.exe
+    BINARY = BINARY.with_suffix(".exe")
 
 
 @dataclass

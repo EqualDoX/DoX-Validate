@@ -5,7 +5,8 @@
 // and reads with pread: a file of up to kWholeFile bytes is read once and serves the hash, the header, the
 // startxref test and qpdf from the same bytes; a larger file is read through a window that grows while the reads
 // are sequential. Positions, end-of-file behaviour, last_offset and error messages are those of
-// qpdf's FileInputSource, so qpdf sees the same file at the same offsets.
+// qpdf's FileInputSource, so qpdf sees the same file at the same offsets. On Windows the file is read with ReadFile at an
+// offset (the pread of that system), its name converted from UTF-8.
 #pragma once
 
 #include <qpdf/InputSource.hh>
@@ -53,7 +54,11 @@ private:
     bool fill(std::uint64_t offset);
 
     std::string name_;
+#if defined(_WIN32)
+    void* file_ = nullptr;   // HANDLE
+#else
     int fd_ = -1;
+#endif
     std::uint64_t size_ = 0;
     qpdf_offset_t pos_ = 0;
     // [buf_start_, buf_start_ + buf_len_) of the file; the whole file when whole_.

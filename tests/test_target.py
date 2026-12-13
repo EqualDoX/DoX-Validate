@@ -95,8 +95,12 @@ def test_basis_does_not_change_the_report_body():
 
 @pytest.fixture
 def legacy(tmp_path):
-    link = tmp_path / "eqx-validate"
-    os.symlink(BINARY, link)
+    link = tmp_path / ("eqx-validate" + BINARY.suffix)
+    if os.name == "nt":   # a symbolic link needs a privilege there: the build tree has a copy as well
+        import shutil
+        shutil.copy2(BINARY, link)
+    else:
+        os.symlink(BINARY, link)
 
     def call(*args):
         import subprocess
@@ -116,10 +120,14 @@ def test_legacy_name(legacy):
 
 
 def test_build_tree_legacy_link():
-    link = BINARY.parent / "eqx-validate"
+    link = BINARY.parent / ("eqx-validate" + BINARY.suffix)
     if not link.exists():
         pytest.skip("no eqx-validate link next to the binary")
-    assert os.path.realpath(link) == os.path.realpath(BINARY)
+    if os.name == "nt":   # Windows: a copy (CMakeLists.txt)
+        import filecmp
+        assert filecmp.cmp(link, BINARY, shallow=False)
+    else:
+        assert os.path.realpath(link) == os.path.realpath(BINARY)
 
 
 def test_multi_file_exit_status_under_auto():

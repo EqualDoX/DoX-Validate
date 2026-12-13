@@ -23,6 +23,7 @@
 #include "rules/pac_quality/ccitt_decode.h"
 #include "rules/pac_quality/jpx_reduce.h"
 #include "rules/pac_quality/wcag_color.h"
+#include "util/platform.h"
 #include "util/text.h"
 
 namespace eqx::pacc {
@@ -2804,11 +2805,13 @@ void ContrastEngine::on_stream_end(const ContentModel& cm, int si) {
             image_order_.shrink_to_fit();
             image_bytes_ = 0;
         }
-#if defined(__GLIBC__)
         // A page full of clipping paths frees many masks (one bit per pixel since 2026-11-10, below glibc's mmap threshold): give
         // the freed heap back, else it stays in the process's resident size up to the end of the run. Only then: a trim walks the
         // whole heap (after every rendered page it cost a real-world sample 18 % CPU).
+#if defined(__GLIBC__)
         if (page_mask_pixels_ >= kTrimMaskPixels) malloc_trim(0);
+#else
+        if (page_mask_pixels_ >= kTrimMaskPixels) release_free_heap();   // the same for the macOS and Windows allocators
 #endif
         page_mask_pixels_ = 0;
         page_ = -1;
@@ -3924,7 +3927,7 @@ void ContrastEngine::check_text(const ContentModel& cm, const ContentItem& it, c
 bool ContrastEngine::background(const Canvas& canvas, const Window& w, unsigned char* out) const {
     int total = 0, unknown = 0;
     int bins[64] = {0};
-    long bin_sum[64][3] = {};
+    long long bin_sum[64][3] = {};
     for (int y = w.y0; y < w.y1; ++y)
         for (int x = w.x0; x < w.x1; ++x) {
             ++total;

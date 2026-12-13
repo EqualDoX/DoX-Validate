@@ -279,8 +279,8 @@ std::string hidden_objects_image(const std::string& bytes, QPDFObjectHandle trai
             if (a.empty()) break;
             std::string b = token();
             if (b.empty() || !std::isdigit(static_cast<unsigned char>(a[0])) || !std::isdigit(static_cast<unsigned char>(b[0]))) { ok = false; break; }
-            const auto first = static_cast<std::uint32_t>(std::strtoul(a.c_str(), nullptr, 10));
-            const auto count = static_cast<std::uint32_t>(std::strtoul(b.c_str(), nullptr, 10));
+            const auto first = static_cast<std::uint32_t>(std::strtoull(a.c_str(), nullptr, 10));
+            const auto count = static_cast<std::uint32_t>(std::strtoull(b.c_str(), nullptr, 10));
             for (std::uint32_t i = 0; i < count; ++i) {
                 token();
                 token();

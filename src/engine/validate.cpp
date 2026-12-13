@@ -28,6 +28,7 @@
 #include "fonts/font.h"
 #include "rules/module.h"
 #include "util/sha256.h"
+#include "util/platform.h"
 #include "util/unread.h"
 
 namespace eqx {
@@ -148,7 +149,7 @@ Result validate_once(const std::string& path, const Options& opt, bool recover, 
     if (!doc) {
         res.processed = false;
         std::error_code size_error;
-        const auto size = std::filesystem::file_size(path, size_error);
+        const auto size = std::filesystem::file_size(native_path(path), size_error);
         if (!size_error) res.bytes = static_cast<std::uint64_t>(size);
         switch (status) {
             case OpenStatus::NotFound: res.error = "file not found or not readable"; break;

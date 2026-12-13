@@ -62,3 +62,36 @@ def test_memory_limit_never_passes_on_a_partial_reading():
             assert rep["summary"]["result"] in ("not_processed", "incomplete")
         else:
             assert strip_timing(rep) == strip_timing(full.json()) and r.code == full.code
+
+
+def _content_bomb(path, mib):
+    """A one-page PDF whose content stream inflates to `mib` MiB of NUL bytes (white space to the content parser)."""
+    import zlib
+    data = zlib.compress(b"\0" * (mib << 20), 9)
+    objs = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>",
+            b"<</Length %d/Filter/FlateDecode>>stream\n" % len(data) + data + b"\nendstream"]
+    out, offsets = bytearray(b"%PDF-1.7\n"), []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for o in offsets:
+        out += b"%010d 00000 n \n" % o
+    out += b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    path.write_bytes(bytes(out))
+    return path
+
+
+def test_memory_limit_is_enforced(tmp_path):
+    """The limit is kept on every platform (Linux: RLIMIT_AS, Windows: a job object, macOS: the heap counter): a content
+    stream of 400 MiB does not fit under 64 MiB (plus the validation stacks) and the rules that needed it are reported
+    incomplete; without a limit the same file is validated completely."""
+    pdf = _content_bomb(tmp_path / "content-400mib.pdf", 400)
+    limited = run("--format", "json", "--max-memory-mb", "64", pdf, timeout=600)
+    assert limited.code == 2, limited.stderr[-300:]
+    assert limited.json()["summary"]["result"] in ("not_processed", "incomplete")
+    free = run("--format", "json", "--max-memory-mb", "0", pdf, timeout=600)
+    assert free.code in (0, 1), free.stderr[-300:]
+    assert free.json()["summary"]["result"] not in ("not_processed", "incomplete")

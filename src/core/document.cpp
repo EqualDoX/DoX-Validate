@@ -11,6 +11,7 @@
 
 #include "core/recover.h"
 #include "core/source_file.h"
+#include "util/platform.h"
 #include "util/unread.h"
 
 namespace eqx {
@@ -20,7 +21,7 @@ namespace {
 // The last 1024 bytes hold the startxref keyword (ISO 32000 7.5.5). qpdf looks a little further and reconstructs without one,
 // so a file with more behind its end than that is reported here: veraPDF refuses such a file outright.
 std::string read_tail(const std::string& path, std::uint64_t size) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(native_path(path), std::ios::binary);
     if (!in) return {};
     const std::uint64_t n = std::min<std::uint64_t>(size, 1024);
     in.seekg(static_cast<std::streamoff>(size - n));
@@ -31,7 +32,7 @@ std::string read_tail(const std::string& path, std::uint64_t size) {
 }
 
 std::string read_head(const std::string& path, std::uint64_t* size) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(native_path(path), std::ios::binary);
     if (!in) return {};
     in.seekg(0, std::ios::end);
     *size = static_cast<std::uint64_t>(in.tellg());
@@ -60,7 +61,7 @@ bool Document::read_recovered(bool have_first_reading) {
     if (source_) {
         bytes = source_->read_all();
     } else {
-        std::ifstream in(path_, std::ios::binary);
+        std::ifstream in(native_path(path_), std::ios::binary);
         if (!in) return false;
         bytes.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     }
@@ -91,7 +92,7 @@ void Document::read_hidden_objects(ReadModel&& read_model) {
         if (!source_->contains("/XRefStm")) return;
         bytes = source_->read_all();
     } else {
-        std::ifstream in(path_, std::ios::binary);
+        std::ifstream in(native_path(path_), std::ios::binary);
         if (!in) return;
         bytes.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (bytes.find("/XRefStm") == std::string::npos) return;
@@ -128,7 +129,7 @@ std::unique_ptr<Document> Document::open(const std::string& path, OpenStatus* st
         d->head_ = read_head(path, &d->file_size_);
     }
     if (!d->source_ && d->file_size_ == 0 && d->head_.empty()) {
-        std::FILE* f = std::fopen(path.c_str(), "rb");
+        std::FILE* f = fopen_utf8(path, "rb");
         if (!f) {
             *status = OpenStatus::NotFound;
             if (error) *error = "cannot read file";

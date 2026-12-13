@@ -7,6 +7,7 @@ import json
 import os
 import random
 import subprocess
+import sys
 import threading
 import time
 
@@ -29,14 +30,41 @@ def run_measured(pdf):
     readers = [threading.Thread(target=lambda k=k, s=s: chunks.__setitem__(k, s.read())) for k, s in (("out", p.stdout), ("err", p.stderr))]
     for t in readers:
         t.start()
-    _, status, ru = os.wait4(p.pid, 0)
+    if os.name == "nt":
+        p.wait()
+        rss = peak_working_set_mib(p)
+    else:
+        _, status, ru = os.wait4(p.pid, 0)
+        p.returncode = os.waitstatus_to_exitcode(status)
+        # ru_maxrss: KiB on Linux, bytes on macOS
+        rss = ru.ru_maxrss / (1024 * 1024) if sys.platform == "darwin" else ru.ru_maxrss / 1024
     timer.cancel()
     for t in readers:
         t.join()
-    p.returncode = os.waitstatus_to_exitcode(status)
     secs = time.monotonic() - t0
     assert secs < MAX_SECONDS, f"{pdf.name}: no result within {MAX_SECONDS} s"
-    return p.returncode, chunks["out"], chunks["err"].decode("utf-8", "replace"), secs, ru.ru_maxrss / 1024
+    return p.returncode, chunks["out"], chunks["err"].decode("utf-8", "replace"), secs, rss
+
+
+def peak_working_set_mib(p):
+    """Windows: the peak working set (the peak resident size) of the ended process p, whose handle is still open."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+
+    c = Counters()
+    c.cb = ctypes.sizeof(c)
+    get = ctypes.WinDLL("kernel32", use_last_error=True).K32GetProcessMemoryInfo
+    get.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+    get.restype = wintypes.BOOL
+    assert get(wintypes.HANDLE(int(p._handle)), ctypes.byref(c), c.cb), ctypes.get_last_error()
+    return c.PeakWorkingSetSize / (1024 * 1024)
 
 
 def assert_robust(pdf):

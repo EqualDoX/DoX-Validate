@@ -173,8 +173,8 @@ bool bold_font(const Font* f) {
 
 std::string hex(const float rgb[3]) {
     char b[8];
-    std::snprintf(b, sizeof b, "#%02x%02x%02x", int(std::lround(rgb[0] * 255)), int(std::lround(rgb[1] * 255)),
-                  int(std::lround(rgb[2] * 255)));
+    std::snprintf(b, sizeof b, "#%02x%02x%02x", int(std::llround(rgb[0] * 255)), int(std::llround(rgb[1] * 255)),
+                  int(std::llround(rgb[2] * 255)));
     return b;
 }
 
